@@ -1,0 +1,19 @@
+# secrets: never bake into the image
+config/config.local.yaml
+.env
+*.key
+to_be_filled.txt
+
+# data and logs are mounted at runtime, not copied
+data/
+logs/
+
+.git/
+**/__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.vscode/
+.idea/

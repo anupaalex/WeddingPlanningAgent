@@ -7,7 +7,8 @@ name = "wedding-rag"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = ["requests", "duckdb", "pydantic", "pyyaml", "sentence-transformers", "faiss-cpu",
-                "rank-bm25", "google-genai", "mcp", "langchain-mcp-adapters"]
+                "rank-bm25", "google-genai", "mcp", "langchain-mcp-adapters",
+                "fastapi", "uvicorn[standard]"]
 
 [project.optional-dependencies]
 dev = ["pytest"]

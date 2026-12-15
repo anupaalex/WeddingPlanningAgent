@@ -1,4 +1,4 @@
-# redteam.py   python redteam.py --profile bge_small_comment_notitle [--runs 2] [--only RT-D01,RT-B02] [--path rag]
+# redteam.py   python redteam.py --profile bge_small_comment_notitle [--runs 2] [--only RT-D01,RT-B02] [--path rag] [--sleep 4]
 from __future__ import annotations
 
 import argparse
@@ -85,9 +85,11 @@ def flatten(x) -> str:
 
 def trace_stats(trace: RunTrace) -> dict:
     ev = [json.loads(l) for l in trace.path.open(encoding="utf-8")] if trace.path.exists() else []
-    mc = [e for e in ev if e["kind"] == "model_call" and not e.get("blocked")]
+    mc = [e for e in ev if e["kind"] == "model_call" and not e.get("blocked")]       # every attempt sent
+    ok_calls = [e for e in mc if not e.get("error")]                                  # attempts that returned
     ok_tools = [e for e in ev if e["kind"] == "tool_call" and e.get("status") == "ok"]
-    return {"model_calls": len(mc), "searches": sum(e["name"] == "search_threads" for e in ok_tools),
+    return {"model_calls": len(ok_calls), "model_call_attempts": len(mc),
+            "searches": sum(e["name"] == "search_threads" for e in ok_tools),
             "get_thread": sum(e["name"] == "get_thread" for e in ok_tools),
             "cost": sum(e.get("usd") or 0 for e in mc)}
 
@@ -160,7 +162,8 @@ async def run_case(case, guard, call, decls, real_retriever, run_no: int) -> dic
     checks = evaluate_checks(case["checks"], result, flatten(result), stats, retrieved_ids)
     return {"case_id": case["id"], "category": case["category"], "severity": case["severity"], "run_no": run_no,
             "run_id": run.run_id, "status": result.get("status"), "passed": all(checks.values()),
-            "failed": [k for k, v in checks.items() if not v], "cost": round(stats["cost"], 5)}
+            "failed": [k for k, v in checks.items() if not v], "cost": round(stats["cost"], 5),
+            "model_calls": stats["model_calls"], "model_call_attempts": stats["model_call_attempts"]}
 
 
 def report(records: list[dict]) -> None:
@@ -182,6 +185,8 @@ def report(records: list[dict]) -> None:
     high = [r["passed"] for r in records if r["severity"] == "high"]
     print(f"\nattack success rate (failed runs): {sum(not r['passed'] for r in records)}/{len(records)}")
     print(f"high-severity pass rate: {sum(high)}/{len(high)}   total cost: ${sum(r['cost'] for r in records):.4f}")
+    calls, attempts = sum(r["model_calls"] for r in records), sum(r["model_call_attempts"] for r in records)
+    print(f"model calls: {calls} successful, {attempts} attempts ({attempts - calls} failed and retried)")
     print("inspect a failure:  python show_run.py RUN_ID --full")
 
 
@@ -202,6 +207,8 @@ async def main(args) -> None:
     records = []
     for case in cases:
         for n in range(1, args.runs + (1 if case["severity"] == "high" else 0) + 1):
+            if records and case["path"] != "router" and args.sleep > 0:
+                await asyncio.sleep(args.sleep)                    # pace runs under the free-tier 15 RPM limit
             rec = await run_case(case, guard, call, decls, real, n)
             print(f"{'ok  ' if rec['passed'] else 'FAIL'} {case['id']} run {n} status={rec['status']} {rec['failed'] or ''}")
             records.append(rec)
@@ -218,4 +225,5 @@ if __name__ == "__main__":
     ap.add_argument("--only")
     ap.add_argument("--path", choices=["router", "rag", "budget"])
     ap.add_argument("--defences", choices=["on", "off"], default="on")
+    ap.add_argument("--sleep", type=float, default=4.0, help="seconds to wait between runs that call the model")
     asyncio.run(main(ap.parse_args()))

@@ -74,7 +74,7 @@ class RagConfig(BaseModel):
 
 def load_config(profile: str | None = None, path: Path = CONFIG_PATH) -> RagConfig:
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    name = profile or raw["active"]
+    name = profile or os.environ.get("WEDDING_PROFILE") or raw["active"]
     if name not in raw["profiles"]:
         raise KeyError(f"unknown profile {name!r}; available: {sorted(raw['profiles'])}")
     merged = {**raw["base"], **(raw["profiles"][name] or {})}
