@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import random
+import re
 import sys
 import time
 
@@ -18,6 +19,7 @@ TOP_K = 5
 MAX_OUT = 700
 DENSE_MIN_SCORE= 0.7   # set after calibrating with calibrate_gate.py
 TRANSIENT = {429, 500, 502, 503, 504}
+MAX_RETRY_DELAY_S = 60                     # cap on a server-requested 429 retry delay
 
 SYSTEM = """You answer questions about wedding planning in Australia using ONLY the CONTEXT chunks, which are excerpts of Reddit threads.
 Rules:
@@ -58,6 +60,15 @@ def validate(out: AnswerOut, allowed: set[str]) -> list[str]:
     return problems
 
 
+def retry_delay_s(e: Exception) -> float | None:
+    """Server-requested wait from a 429 (RetryInfo 'retryDelay': '41s', or 'retry in 37.5s'), capped. None if absent."""
+    if getattr(e, "code", None) != 429:
+        return None
+    m = (re.search(r"""retryDelay['"]?\s*:\s*['"]?(\d+(?:\.\d+)?)s""", str(e))
+         or re.search(r"retry in (\d+(?:\.\d+)?)\s*s", str(e), re.IGNORECASE))
+    return min(float(m.group(1)), MAX_RETRY_DELAY_S) if m else None
+
+
 def call_with_retries(guard, run, text, call_fn, max_out, attempts: int = 3, model: str | None = None):
     for i in range(attempts):
         try:
@@ -67,7 +78,9 @@ def call_with_retries(guard, run, text, call_fn, max_out, attempts: int = 3, mod
         except Exception as e:
             if getattr(e, "code", None) not in TRANSIENT or i == attempts - 1:
                 raise
-            time.sleep(2 ** (i + 1) + random.random())                      # ~2s, ~4s plus jitter
+            wait = retry_delay_s(e)                                         # a 429 says how long to wait
+            time.sleep(wait + random.random() if wait is not None
+                       else 2 ** (i + 1) + random.random())                 # else ~2s, ~4s plus jitter
 
 
 def answer_question(question, guard, run, retriever, call, return_context: bool = False) -> dict:

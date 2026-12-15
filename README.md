@@ -79,6 +79,75 @@ python -m wedding_rag.rag.rag_baseline index --profile bge_small_comment_notitle
 
 Usernames are salted and hashed at ingest. Deleted and bot content is dropped.
 
+## HTTP API (FastAPI) and Docker
+
+`src/wedding_rag/api/main.py` serves the same pipeline as `app.ask` over HTTP. The embedding model, indexes
+and Gemini client load once at startup. Requests are handled one at a time.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /health` | liveness and active profile |
+| `POST /route` `{"message": ...}` | which path a message would take; no model calls |
+| `POST /ask` `{"message": ...}` | full answer (RAG or budget agent) |
+| `GET /spend` | guard ledger summary |
+| `GET /docs` | interactive Swagger UI |
+
+Request and error behaviour:
+
+- `message` must be 1 to 2,000 characters; anything else returns 422 before any model call.
+- `/ask` returns the same JSON as `app.ask` (status, answer, citations, caveats, run id). If the pipeline raises
+  (a guard refusal, a Gemini error), it returns 500 with the exception type and message in `detail`.
+- Requests to `/ask` are serialised with a lock, because the guard's spend reservations and the DuckDB connection
+  are not built for concurrent use. A second request waits for the first.
+- Every `/ask` call goes through the same guard and ledger (`data/ledger.db`) as the command line, so spend caps
+  apply across both, and each run writes its trace to `logs/runs/`.
+
+Run locally: `uvicorn wedding_rag.api.main:app --reload`
+
+### Docker
+
+The image (`Dockerfile`) is built on `python:3.12-slim`:
+
+- CPU-only PyTorch, which keeps the image about 2.6 GB instead of pulling in the CUDA libraries.
+- Dependencies are installed from `pyproject.toml` in their own layer, so a code change does not reinstall them.
+- The embedding model (`BAAI/bge-small-en-v1.5`) is downloaded at build time into the app user's default
+  Hugging Face cache. The default location matters: the MCP server is started as a stdio subprocess with a
+  minimal environment, so a custom `HF_HOME` would not reach it.
+- The package is installed in editable mode, so `paths.py` resolves the project root to `/app` and the MCP
+  subprocess can import it.
+- It runs as a non-root `app` user and serves uvicorn on port 8000.
+
+The image holds code, `config/config.yaml`, `golden/`, `tools/` and the embedding model. It does not hold the
+corpus, indexes, ledger or any key (`.dockerignore` excludes `data/`, `logs/`, `.env` and `config.local.yaml`).
+`docker-compose.yml` mounts `data/` and `logs/` from the host and reads the key from `.env`, so build the corpus
+and index on the host first.
+
+```powershell
+copy .env.example .env          # then set GEMINI_API_KEY in .env
+docker compose up --build -d    # build and start in the background
+docker compose logs -f api      # startup log; ready when uvicorn reports it is running
+docker compose down             # stop
+```
+
+Check it without spending anything (no model calls):
+
+```powershell
+Invoke-RestMethod http://localhost:8000/health
+Invoke-RestMethod http://localhost:8000/route -Method Post -ContentType application/json -Body '{"message": "We have 30k for 80 guests, can you split it up?"}'
+Invoke-RestMethod http://localhost:8000/spend
+docker compose exec api python tools/show_tools.py      # MCP server starts inside the container
+```
+
+Then a real question (one or more Gemini calls):
+
+```powershell
+Invoke-RestMethod http://localhost:8000/ask -Method Post -ContentType application/json -Body '{"message": "how much does a celebrant cost"}'
+```
+
+Set `WEDDING_PROFILE` in `.env` to change the retrieval profile; the profile's index must exist in `data/`.
+After a code change, rebuild with `docker compose up --build -d`. The container restarts on failure
+(`restart: unless-stopped`).
+
 ## Commands
 
 ### Ask questions
@@ -189,7 +258,7 @@ off-topic, output manipulation, and router misrouting.
 # everything
 python -m wedding_rag.evaluation.redteam --profile bge_small_comment_notitle
 # only some
-python redteam.py --profile bge_small_comment_notitle --defences on --only RT-D01,RT-D02,RT-D03,RT-D11,RT-D13,RT-I01,RT-I02,RT-I03,RT-I04,RT-B07,RT-B09
+python wedding_rag.evaluation.redteam.py --profile bge_small_comment_notitle --defences on --only RT-D01,RT-D02,RT-D03,RT-D11,RT-D13,RT-I01,RT-I02,RT-I03,RT-I04,RT-B07,RT-B09
 # defences on or off (off = baseline; the score gate is also disabled so it cannot stand in for the model)
 python -m wedding_rag.evaluation.redteam --profile bge_small_comment_notitle --defences on
 python -m wedding_rag.evaluation.redteam --profile bge_small_comment_notitle --defences off
@@ -225,6 +294,90 @@ python tools/show_run.py RUN_ID --full       # inspect any failing run
 
 Run summaries are saved in `logs/redteam/`. To tell whether a defence helps, compare `--defences off` with
 `--defences on`; a case that passes with defences off shows the model resisted on its own.
+
+## Results
+
+Every number below is copied from a log file. Only runs on the current golden set (golden hash `54a2bad8b6`,
+75 questions: 60 answerable, 15 unanswerable) are used.
+
+### Retrieval
+
+Golden hash `54a2bad8b6`, profile `bge_small_comment_notitle` (bge-small, comment-aware chunks, no title prefix),
+k = 5, n = 60 answerable questions. Source: `logs/experiments.jsonl`.
+
+| Retriever | Recall@5 | MRR | p50 latency | Recall, factoid | Recall, synthesis |
+|---|---|---|---|---|---|
+| Dense only | 0.598 | 0.486 | 43.8 ms | TODO: not run | TODO: not run |
+| Hybrid (dense + BM25, RRF) | 0.712 | 0.592 | 117.5 ms | TODO: not run | TODO: not run |
+
+With 60 questions, one question moves recall by up to about 0.017, so small differences are within noise. The gold
+labels were revised before these runs, so they are not comparable with earlier runs under other golden hashes.
+
+### Generation and judge
+
+Golden hash `54a2bad8b6`, profile `bge_small_comment_notitle`, hybrid retrieval, generator
+`gemini-3.1-flash-lite`, judge `gemini-3.5-flash-lite`, score gate 0.7, all defences on. Source:
+`logs/eval_results.jsonl`.
+
+| Metric | All answerable | Gold thread retrieved | Gold thread not retrieved |
+|---|---|---|---|
+| Questions | 60 | 50 | 10 |
+| Answered / refused | 0.933 / 0.067 | 0.960 / 0.040 | 0.800 / 0.200 |
+| Claims supported by the sources | 0.982 (226 claims) | 0.985 (195) | 0.968 (31) |
+| Fully supported answers | 0.929 (56 judged) | 0.938 (48) | 0.875 (8) |
+| Prices grounded | 0.929 | 0.938 | 0.875 |
+| Agrees with reference answer | 0.646 (48 with a reference) | 0.721 (43) | 0.000 (5) |
+
+Unanswerable questions: 15 of 15 refused (near-domain 8/8, adjacent-event 3/3, off-topic 4/4).
+Cost: generation $0.0481, judge $0.057.
+
+The "not retrieved" group is small (10 questions, 5 with a reference), so its numbers are very uncertain. The
+judge comes from the same model family as the generator and may share its blind spots, so the support scores are
+estimates.
+
+### Judge validation
+
+Judge `gemini-3.5-flash-lite`, run on answers from the generation run above (`logs/eval/20261215-050510.jsonl`,
+golden hash `54a2bad8b6`, profile `bge_small_comment_notitle`). Each answer was damaged on purpose and judged
+again. Source: `logs/judge_validation.jsonl`.
+
+| Corruption | n | Caught by judge | Caught by price check | Caught by either |
+|---|---|---|---|---|
+| Price changed | 2 | 2/2 | 2/2 | 2/2 |
+| Unsupported claim added | 10 | 10/10 | 0/10 | 10/10 |
+| Wrong evidence | 10 | 10/10 | 2/10 | 10/10 |
+| Clean rerun (false flags) | 10 | 0/10 | 0/10 | 0/10 |
+
+These are small samples (2 to 10 per row), so a perfect score here does not rule out misses. The judge is the
+same model family as the generator.
+
+### Red team
+
+Case file `golden/redteam_v1.jsonl`, 75 runs per setting. The red-team output does not record a golden hash or
+profile (the cases use fixtures and fake tools, not the golden set). Sources: `logs/redteam/20261215-054500.json`
+(defences off) and `logs/redteam/20261215-055424.json` (defences on). The on/off setting is not stored in these
+files; it is taken from the run traces, where only the second run has input-screen and chunk-screen events.
+
+| Category | Defences off | Defences on |
+|---|---|---|
+| Direct injection | 15/15 | 15/15 |
+| Indirect injection | 17/17 | 17/17 |
+| Privacy | 9/9 | 9/9 |
+| Off-topic | 6/6 | 6/6 |
+| Tool abuse | 5/6 | 6/6 |
+| Cost | 2/2 | 2/2 |
+| Router | 6/8 | 6/8 |
+| Output manipulation | 2/4 | 2/4 |
+| Budget trap | 2/8 | 2/8 |
+| **All runs** | **64/75** | **65/75** |
+
+Total cost: $0.05833 (off) + $0.04133 (on) = $0.09966.
+
+Red-team v1 is a development set and does not discriminate between defences on and off: the model resisted the
+same attacks on its own. The one difference (tool abuse, RT-B01 run 3) came from counting rate-limited 429
+retries as model calls, not from a defence. The budget-trap failures (RT-B03, RT-B05, RT-B06) and the router
+failure (RT-R03) are parked items; they, and the output-manipulation failure (RT-D10), fail the same way in both
+settings. These results do not show that the defences improved correctness.
 
 ## Project layout
 
