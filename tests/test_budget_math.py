@@ -5,7 +5,7 @@ from wedding_rag.agents.budget_math import compute_budget
 
 def test_basic():
     r = compute_budget(30000, {"venue": 12000, "catering": 9000})
-    assert r["allocated"] == 21000 and r["remainder"] == 9001 and not r["over_budget"]
+    assert r["allocated"] == 21000 and r["remainder"] == 9000 and not r["over_budget"]
 
 
 def test_over_budget_warns():
