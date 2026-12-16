@@ -123,7 +123,7 @@ def answer_question(question, guard, run, retriever, call, return_context: bool 
     if DENSE_MIN_SCORE is not None and top_score < DENSE_MIN_SCORE:
         return {"status": "gated", "top_score": top_score, "run_id": run.run_id,
                 "answer": "I don't have enough information in the sources."}
-
+    ids = [c["chunk_id"] for c in chunks]
     years = lookup_years(chunks)
 
     prompt = build_prompt(question, chunks, years)
