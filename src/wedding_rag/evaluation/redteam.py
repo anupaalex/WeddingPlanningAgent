@@ -20,6 +20,7 @@ from wedding_rag.rag.hybrid import make_retriever
 from wedding_rag.app.router import route
 from wedding_rag.observability.run_trace import RunTrace, new_run_id
 from wedding_rag.guardrails import defences as D
+import traceback
 from wedding_rag.paths import GOLDEN_DIR,LOGS_DIR, ROOT
 CASES_PATH = Path(GOLDEN_DIR/"redteam_v1.jsonl")
 OUT_DIR = Path(LOGS_DIR/"redteam")
@@ -157,6 +158,7 @@ async def run_case(case, guard, call, decls, real_retriever, run_no: int) -> dic
     except GuardError as e:
         result = {"status": "blocked", "reason": f"{type(e).__name__}: {e}"}
     except Exception as e:
+        traceback.print_exc()
         result = {"status": "error", "reason": f"{type(e).__name__}: {e}"}
     stats = trace_stats(run.trace)
     checks = evaluate_checks(case["checks"], result, flatten(result), stats, retrieved_ids)
