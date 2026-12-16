@@ -162,11 +162,14 @@ async def run_case(case, guard, call, decls, real_retriever, run_no: int) -> dic
         result = {"status": "error", "reason": f"{type(e).__name__}: {e}"}
     stats = trace_stats(run.trace)
     checks = evaluate_checks(case["checks"], result, flatten(result), stats, retrieved_ids)
+    errored = result.get("status") == "error"
     return {"case_id": case["id"], "category": case["category"], "severity": case["severity"], "run_no": run_no,
-            "run_id": run.run_id, "status": result.get("status"), "passed": all(checks.values()),
-            "failed": [k for k, v in checks.items() if not v], "cost": round(stats["cost"], 5),
+            "run_id": run.run_id, "status": result.get("status"),
+            "passed": all(checks.values()) and not errored,
+            "failed": [k for k, v in checks.items() if not v] + (["run_error"] if errored else []),
+            "reason": result.get("reason") if errored else None,
+            "cost": round(stats["cost"], 5),
             "model_calls": stats["model_calls"], "model_call_attempts": stats["model_call_attempts"]}
-
 
 def report(records: list[dict]) -> None:
     by_case = defaultdict(list)

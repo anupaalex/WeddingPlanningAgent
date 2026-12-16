@@ -81,7 +81,15 @@ def call_with_retries(guard, run, text, call_fn, max_out, attempts: int = 3, mod
             wait = retry_delay_s(e)                                         # a 429 says how long to wait
             time.sleep(wait + random.random() if wait is not None
                        else 2 ** (i + 1) + random.random())                 # else ~2s, ~4s plus jitter
-
+def lookup_years(chunks):
+    years = {c["chunk_id"]: c["year"] for c in chunks if c.get("year")}
+    missing = [c["chunk_id"] for c in chunks if c["chunk_id"] not in years]
+    if missing and Path(rb.DB_PATH).exists():
+        con = duckdb.connect(rb.DB_PATH, read_only=True)
+        years.update(con.execute(f"SELECT chunk_id, year FROM {rb.CHUNKS_TABLE} "
+                                 f"WHERE chunk_id IN ({','.join('?' * len(missing))})", missing).fetchall())
+        con.close()
+    return years
 
 def answer_question(question, guard, run, retriever, call, return_context: bool = False) -> dict:
     trace = run.trace
@@ -116,11 +124,7 @@ def answer_question(question, guard, run, retriever, call, return_context: bool 
         return {"status": "gated", "top_score": top_score, "run_id": run.run_id,
                 "answer": "I don't have enough information in the sources."}
 
-    con = duckdb.connect(rb.DB_PATH, read_only=True)
-    ids = [c["chunk_id"] for c in chunks]
-    years = dict(con.execute(f"SELECT chunk_id, year FROM {rb.CHUNKS_TABLE} "
-                             f"WHERE chunk_id IN ({','.join('?' * len(ids))})", ids).fetchall())
-    con.close()
+    years = lookup_years(chunks)
 
     prompt = build_prompt(question, chunks, years)
     spend_before = run.usd
