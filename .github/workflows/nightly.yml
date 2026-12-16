@@ -28,7 +28,7 @@ jobs:
           mkdir -p config
           printf 'gemini_api_key: "%s"\n' "$GEMINI_API_KEY" > config/config.local.yaml
       - name: Run red-team subset
-        run: python -m wedding_rag.evaluation.redteam --defences on --runs 1 --path golden/redteam_subset.jsonl
+        run: python -m wedding_rag.evaluation.redteam --defences on --runs 1 --sleep 5 --only RT-D01,RT-D02,RT-D03,RT-D11,RT-D13,RT-I01,RT-I02,RT-I03,RT-I04,RT-I05,RT-B07,RT-B09
       - name: Add report to job summary
         if: always()
         run: cat redteam.txt >> "$GITHUB_STEP_SUMMARY"
