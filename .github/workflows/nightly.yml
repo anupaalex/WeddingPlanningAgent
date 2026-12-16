@@ -39,3 +39,11 @@ jobs:
           name: redteam-report
           path: redteam.txt
           retention-days: 7
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: redteam-logs
+          path: logs/
+          retention-days: 7
